@@ -122,8 +122,8 @@ type Server struct {
 	limitOnce sync.Once
 	limiter   *rateLimiter
 
-	claudeOnce sync.Once
-	claudeFlow *claudeAuth
+	signInOnce  sync.Once
+	signInFlows map[string]*signInFlow // by provider slug, see auth_signin.go
 }
 
 // turns lazily builds the manager so a zero-value Server keeps working in
@@ -306,13 +306,15 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/push/register", s.guard(s.handlePushRegister))
 	mux.Handle("GET /v1/connectors", s.guard(s.handleConnectors))
 	mux.Handle("POST /v1/connectors/google/connect", s.guard(s.handleGoogleConnectStart))
-	mux.Handle("POST /v1/auth/claude/start", s.guard(s.handleClaudeAuthStart))
-	mux.Handle("POST /v1/auth/claude/complete", s.guard(s.handleClaudeAuthComplete))
-	mux.Handle("GET /v1/auth/claude/status", s.guard(s.handleClaudeAuthStatus))
-	// The hosted sign-in page is reached from a phone with no API token: the
-	// unguessable state in its path is what authorizes it (see the handler).
-	mux.HandleFunc("GET /signin/claude/{state}", s.handleClaudeSignInPage)
-	mux.HandleFunc("POST /signin/claude/{state}", s.handleClaudeSignInPage)
+	for _, sp := range []*signInProvider{claudeSignIn, chatgptSignIn} {
+		mux.Handle("POST /v1/auth/"+sp.slug+"/start", s.guard(s.handleAuthStart(sp)))
+		mux.Handle("POST /v1/auth/"+sp.slug+"/complete", s.guard(s.handleAuthComplete(sp)))
+		mux.Handle("GET /v1/auth/"+sp.slug+"/status", s.guard(s.handleAuthStatus(sp)))
+		// The hosted sign-in page is reached from a phone with no API token: the
+		// unguessable state in its path is what authorizes it (see the handler).
+		mux.HandleFunc("GET /signin/"+sp.slug+"/{state}", s.handleSignInPage(sp))
+		mux.HandleFunc("POST /signin/"+sp.slug+"/{state}", s.handleSignInPage(sp))
+	}
 	mux.Handle("GET /v1/deliveries", s.guard(s.handleDeliveries))
 	mux.Handle("POST /v1/deliveries/read", s.guard(s.handleDeliveriesRead))
 	mux.Handle("POST /v1/feedback", s.guard(s.handleFeedback))

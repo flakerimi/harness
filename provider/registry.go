@@ -63,35 +63,28 @@ func BuildWith(slug string, opts BuildOptions) (Provider, error) {
 		if k := key("ANTHROPIC_API_KEY"); k != "" {
 			return NewAnthropic(k), nil
 		}
-		// No API key — fall back to OAuth credentials. Candidates in order:
-		// explicit env override, the caller's profile-scoped file (where the
-		// app's paste-code connect saves), then the CLI login's working-dir
-		// default.
-		var candidates []string
-		if v := os.Getenv("HARNESS_AUTH_FILE"); v != "" {
-			candidates = []string{v}
-		} else {
-			if opts.AuthFile != "" {
-				candidates = append(candidates, opts.AuthFile)
-			}
-			candidates = append(candidates, "auth.json")
+		// No API key — fall back to OAuth credentials.
+		store, err := oauthStore(opts, "claude")
+		if err != nil {
+			return nil, fmt.Errorf("provider %q: set ANTHROPIC_API_KEY, or connect Claude (app Settings → Connect Claude, or `harness login`): %w", slug, err)
 		}
-		var lastErr error
-		for _, f := range candidates {
-			store := auth.NewStore(f)
-			if _, err := store.Load("claude"); err == nil {
-				return NewAnthropic("").WithOAuth(auth.NewAnthropicTokenSource(store, "claude")), nil
-			} else {
-				lastErr = err
-			}
-		}
-		return nil, fmt.Errorf("provider %q: set ANTHROPIC_API_KEY, or connect Claude (app Settings → Connect Claude, or `harness login`): %w", slug, lastErr)
-	case "openai", "chatgpt":
+		return NewAnthropic("").WithOAuth(auth.NewAnthropicTokenSource(store, "claude")), nil
+	case "openai":
 		k := key("OPENAI_API_KEY")
 		if k == "" {
 			return nil, errNoKey(slug, "OPENAI_API_KEY")
 		}
 		return NewOpenAI("openai", base("OPENAI_BASE_URL", "https://api.openai.com/v1"), k), nil
+	case "chatgpt":
+		// A ChatGPT subscription, not an API key: the credentials are the ones
+		// "sign in with ChatGPT" saved, and an OpenAI API key plays no part.
+		store, err := oauthStore(opts, "chatgpt")
+		if err != nil {
+			return nil, fmt.Errorf("provider %q: sign in with your ChatGPT subscription first (app Settings → Connect ChatGPT); to use an OpenAI API key, pick provider \"openai\": %w", slug, err)
+		}
+		p := NewChatGPT(auth.NewChatGPTTokenSource(store, "chatgpt"))
+		p.BaseURL = base("CHATGPT_BASE_URL", p.BaseURL)
+		return p, nil
 	case "deepseek":
 		k := key("DEEPSEEK_API_KEY")
 		if k == "" {
@@ -181,8 +174,34 @@ func BuildWith(slug string, opts BuildOptions) (Provider, error) {
 		}
 		return NewOpenAI("together", base("TOGETHER_BASE_URL", "https://api.together.xyz/v1"), k), nil
 	default:
-		return nil, fmt.Errorf("unknown provider %q (known: mock, anthropic|claude, openai, deepseek, kimi|moonshot, fireworks, mimo, gemini, ollama, lmstudio, apple)", slug)
+		return nil, fmt.Errorf("unknown provider %q (known: mock, anthropic|claude, openai, chatgpt, deepseek, kimi|moonshot, fireworks, mimo, gemini, ollama, lmstudio, apple)", slug)
 	}
+}
+
+// oauthStore finds the credential file holding a sign-in for provider key.
+// Candidates in order: the explicit env override, the caller's profile-scoped
+// file (where the app's connect flows save), then the CLI login's working-dir
+// default.
+func oauthStore(opts BuildOptions, key string) (*auth.Store, error) {
+	var candidates []string
+	if v := os.Getenv("HARNESS_AUTH_FILE"); v != "" {
+		candidates = []string{v}
+	} else {
+		if opts.AuthFile != "" {
+			candidates = append(candidates, opts.AuthFile)
+		}
+		candidates = append(candidates, "auth.json")
+	}
+	var lastErr error
+	for _, f := range candidates {
+		store := auth.NewStore(f)
+		if _, err := store.Load(key); err == nil {
+			return store, nil
+		} else {
+			lastErr = err
+		}
+	}
+	return nil, lastErr
 }
 
 func errNoKey(slug, env string) error {
@@ -194,8 +213,10 @@ func DefaultModel(slug string) string {
 	switch strings.ToLower(strings.TrimSpace(slug)) {
 	case "anthropic", "claude":
 		return "claude-opus-4-8"
-	case "openai", "chatgpt":
+	case "openai":
 		return "gpt-4o"
+	case "chatgpt":
+		return chatgptModels[0].id
 	case "deepseek":
 		return "deepseek-v4-pro"
 	case "kimi", "moonshot":
@@ -226,7 +247,7 @@ func DefaultModel(slug string) string {
 // Slugs lists the canonical provider slugs Build understands (one name each) —
 // for help text and validation in surfaces like the chat channel.
 func Slugs() []string {
-	return []string{"mock", "claude", "openai", "deepseek", "kimi", "fireworks", "mimo", "qwen", "openrouter", "mistral", "zai", "xai", "together", "gemini", "ollama", "lmstudio", "apple"}
+	return []string{"mock", "claude", "openai", "chatgpt", "deepseek", "kimi", "fireworks", "mimo", "qwen", "openrouter", "mistral", "zai", "xai", "together", "gemini", "ollama", "lmstudio", "apple"}
 }
 
 // ModelInfo is one selectable model for a provider: a friendly label plus the
@@ -245,6 +266,12 @@ func Models(slug string) []ModelInfo {
 			{"opus-4.8", "claude-opus-4-8"}, {"sonnet-4.6", "claude-sonnet-4-6"},
 			{"haiku-4.5", "claude-haiku-4-5"}, {"fable-5", "claude-fable-5"},
 		}
+	case "chatgpt":
+		out := make([]ModelInfo, 0, len(chatgptModels))
+		for _, m := range chatgptModels {
+			out = append(out, ModelInfo{m.label, m.id})
+		}
+		return out
 	case "deepseek":
 		return []ModelInfo{{"v4-pro", "deepseek-v4-pro"}, {"v4-flash", "deepseek-v4-flash"}}
 	case "kimi", "moonshot":

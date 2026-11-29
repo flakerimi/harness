@@ -17,6 +17,12 @@ type Credentials struct {
 	Access  string `json:"access"`
 	Refresh string `json:"refresh"`
 	Expires int64  `json:"expires"` // unix milliseconds
+
+	// AccountID is the ChatGPT account a "chatgpt" login belongs to; the
+	// ChatGPT backend wants it beside the token. Empty for every other provider
+	// and omitted from the file then, so older auth.json files read and write
+	// unchanged.
+	AccountID string `json:"account_id,omitempty"`
 }
 
 // entry is the stored wrapper: {"type":"oauth","credentials":{...}}.

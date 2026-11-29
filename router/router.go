@@ -105,6 +105,12 @@ func DefaultTable() *Table {
 	t.Set("openai", TierBalanced, "gpt-4o")
 	t.Set("openai", TierFast, "gpt-4o-mini")
 
+	// ChatGPT subscription (the Codex model catalogue) — astra is its most
+	// capable, sol its everyday model, luna its fast and affordable one.
+	t.Set("chatgpt", TierReasoning, "gpt-6.2-astra")
+	t.Set("chatgpt", TierBalanced, "gpt-6.2-sol")
+	t.Set("chatgpt", TierFast, "gpt-6-luna")
+
 	// DeepSeek — v4 pro for the hard tiers, v4 flash for cheap/fast.
 	t.Set("deepseek", TierReasoning, "deepseek-v4-pro")
 	t.Set("deepseek", TierBalanced, "deepseek-v4-pro")
