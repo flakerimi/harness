@@ -308,6 +308,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/connectors/google/connect", s.guard(s.handleGoogleConnectStart))
 	mux.Handle("POST /v1/auth/claude/start", s.guard(s.handleClaudeAuthStart))
 	mux.Handle("POST /v1/auth/claude/complete", s.guard(s.handleClaudeAuthComplete))
+	mux.Handle("GET /v1/auth/claude/status", s.guard(s.handleClaudeAuthStatus))
+	// The hosted sign-in page is reached from a phone with no API token: the
+	// unguessable state in its path is what authorizes it (see the handler).
+	mux.HandleFunc("GET /signin/claude/{state}", s.handleClaudeSignInPage)
+	mux.HandleFunc("POST /signin/claude/{state}", s.handleClaudeSignInPage)
 	mux.Handle("GET /v1/deliveries", s.guard(s.handleDeliveries))
 	mux.Handle("POST /v1/deliveries/read", s.guard(s.handleDeliveriesRead))
 	mux.Handle("POST /v1/feedback", s.guard(s.handleFeedback))
