@@ -91,6 +91,25 @@ func New(prov provider.Provider, tools *tool.Registry, opts Options) *Agent {
 	return &Agent{prov: prov, tools: tools, opts: opts}
 }
 
+// HasTool reports whether the agent already offers a tool by that name.
+func (a *Agent) HasTool(name string) bool {
+	_, ok := a.tools.Get(name)
+	return ok
+}
+
+// WithTools returns a copy of the agent that offers extra tools on top of its
+// own — tools that exist for one request only (a client's device actions).
+// The original agent and its registry are left untouched. The extras reach the
+// provider through the same tool definitions as every other tool.
+func (a *Agent) WithTools(extra ...tool.Tool) *Agent {
+	cp := *a
+	cp.tools = a.tools.Clone()
+	for _, t := range extra {
+		cp.tools.Register(t)
+	}
+	return &cp
+}
+
 // Run drives the conversation from a single user message until the model stops
 // for a non-tool reason (or the turn cap is hit). It is a stateless one-shot —
 // for a persisted multi-turn conversation use Continue.
@@ -481,13 +500,54 @@ func truncatedToolResults(assistant provider.Message) []provider.Block {
 }
 
 func (a *Agent) runTools(ctx context.Context, assistant provider.Message, h Handler) []provider.Block {
+	// Calls that only wait on someone else (tool.Starter) are all started
+	// before anything runs, so parallel ones wait side by side. Everything
+	// else — and every result — still happens one call at a time, in order.
+	var started map[*provider.ToolUseBlock]func() (tool.Result, error)
+	for _, b := range assistant.Content {
+		if b.Type != provider.BlockToolUse || b.ToolUse == nil {
+			continue
+		}
+		tu := b.ToolUse
+		t, ok := a.tools.Get(tu.Name)
+		if !ok {
+			continue
+		}
+		st, ok := t.(tool.Starter)
+		if !ok {
+			continue
+		}
+		input, _ := json.Marshal(tu.Input)
+		var wait func() (tool.Result, error)
+		if a.opts.Permission != nil && a.opts.Permission(ctx, tu.Name, input) == Deny {
+			wait = func() (tool.Result, error) {
+				return tool.Result{Content: "permission denied for tool: " + tu.Name, IsError: true}, nil
+			}
+		} else {
+			wait = st.Start(ctx, input, a.env())
+		}
+		if started == nil {
+			started = map[*provider.ToolUseBlock]func() (tool.Result, error){}
+		}
+		started[tu] = wait
+	}
+
 	var results []provider.Block
 	for _, b := range assistant.Content {
 		if b.Type != provider.BlockToolUse || b.ToolUse == nil {
 			continue
 		}
 		tu := b.ToolUse
-		res := a.runOne(ctx, tu, h)
+		var res tool.Result
+		if wait, ok := started[tu]; ok {
+			var err error
+			if res, err = wait(); err != nil {
+				res = tool.Result{Content: err.Error(), IsError: true}
+			}
+			h.OnToolResult(tu.Name, res)
+		} else {
+			res = a.runOne(ctx, tu, h)
+		}
 		results = append(results, provider.Block{
 			Type: provider.BlockToolResult,
 			ToolResult: &provider.ToolResultBlock{

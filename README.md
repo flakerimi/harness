@@ -242,7 +242,8 @@ curl -sN -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/v1/chat \
 
 | Endpoint | What |
 |---|---|
-| `POST /v1/chat` | stream a turn (SSE); body `{profile, session, message, provider?, model?}` |
+| `POST /v1/chat` | stream a turn (SSE); body `{profile, session, message, provider?, model?, client_tools?}` |
+| `POST /v1/chat/tool_result` | answer a `client_tool` frame: `{session, profile?, id, content, is_error}` — for tools the request declared in `client_tools` (`[{name, description, input_schema}]`) and the client app runs itself; unanswered calls give up after 45 s |
 | `GET /v1/profiles` | the identities |
 | `GET /v1/models` | providers + their models |
 | `GET /v1/sessions?profile=` | a profile's conversations |

@@ -116,8 +116,16 @@ type Server struct {
 	// timeout; failures just leave the fallback first-message title.
 	Titler func(ctx context.Context, profile, transcript string) (string, error)
 
+	// ClientToolTimeout is how long a client tool call (a tool the request
+	// declared in client_tools and the client app runs) waits for its answer on
+	// POST /v1/chat/tool_result before the model is told the device did not
+	// answer. Zero means the default 45 seconds.
+	ClientToolTimeout time.Duration
+
 	turnsOnce sync.Once
 	turnMgr   *turnManager
+
+	clientCalls clientCalls // client tool calls awaiting an answer, see client_tools.go
 
 	limitOnce sync.Once
 	limiter   *rateLimiter
@@ -298,6 +306,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.Handle("POST /v1/chat", s.guardMax(s.handleChat, 12<<20)) // images ride the chat body
 	mux.Handle("GET /v1/chat/stream", s.guard(s.handleChatStream))
+	mux.Handle("POST /v1/chat/tool_result", s.guardMax(s.handleChatToolResult, maxClientToolResultBody))
 	mux.Handle("GET /v1/profiles", s.guard(s.handleProfiles))
 	mux.Handle("GET /v1/models", s.guard(s.handleModels))
 	mux.Handle("GET /v1/sessions", s.guard(s.handleSessions))
@@ -433,6 +442,10 @@ type chatRequest struct {
 	Provider string      `json:"provider"` // optional: switch this session's model provider
 	Model    string      `json:"model"`    // optional: pin this session's model
 	Images   []chatImage `json:"images"`   // optional: photos for vision-capable models
+
+	// ClientTools are tools the client app runs itself, offered to the model
+	// for this turn only (see client_tools.go).
+	ClientTools []clientToolDef `json:"client_tools"`
 }
 
 // chatImage is one inbound image on a chat turn, base64-encoded so it rides
@@ -492,6 +505,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	clientSpecs, err := clientToolSpecs(req.ClientTools)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	prof := orDefault(req.Profile, s.DefaultProfile)
 	sessID := orDefault(req.Session, "default")
 
@@ -516,14 +534,57 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := prof + "/" + sessID
+
+	// A client tool may not shadow a server tool, and saying so with a 400
+	// means knowing the server's tools before the turn exists. So a request
+	// that declares client tools — and only such a request — has its agent
+	// built here, ahead of the turn, on a context of its own that is released
+	// when the turn ends (or right away when no turn starts).
+	var (
+		prebuilt    *agent.Agent
+		prebuildErr error
+		release     = func() {}
+	)
+	if len(clientSpecs) > 0 {
+		if latest, running := s.turns().Running(key); running {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "turn in progress", "seq": latest})
+			return
+		}
+		bctx, cancel := context.WithCancel(context.Background())
+		// Until the turn takes over, a stuck build is bounded like a turn is.
+		watchdog := time.AfterFunc(s.turns().timeout, cancel)
+		release = func() { watchdog.Stop(); cancel() }
+		prebuilt, prebuildErr = s.Factory(bctx, prof, sess.Provider, sess.Model)
+		watchdog.Stop()
+		if prebuildErr == nil {
+			for _, spec := range clientSpecs {
+				if prebuilt.HasTool(spec.Name) {
+					release()
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("client_tools: name %q is already a server tool", spec.Name)})
+					return
+				}
+			}
+		}
+	}
+
 	startSeq, err := s.turns().Start(key, func(ctx context.Context, h agent.Handler) {
 		jh := h.(*journalHandler)
 		// The agent is built INSIDE the turn on the turn's own context: its
 		// timeout-bound cancel is what reaps connector subprocesses (MCP
 		// servers spawn via exec.CommandContext) when the turn ends. A factory
 		// failure surfaces as an SSE error frame rather than an HTTP status —
-		// the turn already exists by then.
-		ag, ferr := s.Factory(ctx, prof, sess.Provider, sess.Model)
+		// the turn already exists by then. (With client tools the agent was
+		// built just above; its context is released as the turn ends.)
+		ag, ferr := prebuilt, prebuildErr
+		if len(clientSpecs) == 0 {
+			ag, ferr = s.Factory(ctx, prof, sess.Provider, sess.Model)
+		} else {
+			defer release()
+			defer s.clientCalls.dropTurn(key)
+			if ferr == nil {
+				ag = ag.WithTools(s.clientToolsFor(key, clientSpecs)...)
+			}
+		}
 		if ferr != nil {
 			jh.send("error", map[string]string{"error": ferr.Error()})
 			jh.send("done", map[string]any{"turns": sess.Turns()})
@@ -543,6 +604,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		jh.send("done", map[string]any{"turns": sess.Turns()})
 	})
+	if err != nil {
+		release() // no turn started: nothing will ever use the prebuilt agent
+	}
 	switch err {
 	case errTurnBusy:
 		latest, _ := s.turns().Running(key)

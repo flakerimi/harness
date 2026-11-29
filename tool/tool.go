@@ -26,6 +26,16 @@ type Spec struct {
 	Writes      bool // a mutating action (writes files, runs commands); permission gates key on this
 }
 
+// Starter is an optional Tool extension for a call whose work happens somewhere
+// else — on a client device, say — and so costs the agent nothing but waiting.
+// The agent starts every such call of a model step up front, then collects the
+// results in call order: several of them wait side by side instead of one
+// after another. Start must not block; the returned wait blocks until the call
+// has a result (or ctx ends) and is called exactly once.
+type Starter interface {
+	Start(ctx context.Context, input json.RawMessage, env *Env) (wait func() (Result, error))
+}
+
 // Result is a tool's output, handed back to the model as a tool result.
 type Result struct {
 	Content string
@@ -51,6 +61,16 @@ func (r *Registry) Register(t Tool) {
 		r.order = append(r.order, name)
 	}
 	r.tools[name] = t
+}
+
+// Clone returns an independent copy holding the same tools in the same order,
+// so a caller can add to it without touching the original.
+func (r *Registry) Clone() *Registry {
+	c := &Registry{tools: make(map[string]Tool, len(r.tools)), order: append([]string(nil), r.order...)}
+	for name, t := range r.tools {
+		c.tools[name] = t
+	}
+	return c
 }
 
 // Get looks up a tool by name.
