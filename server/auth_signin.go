@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -75,6 +77,7 @@ type pendingAuth struct {
 	verifier string
 	authURL  string
 	profile  string
+	device   bool // a device-code login: nothing is pasted, the server polls the issuer itself
 	expires  time.Time
 }
 
@@ -101,8 +104,17 @@ func (c *signInFlow) put(state string, p pendingAuth) {
 			delete(c.done, k)
 		}
 	}
-	p.expires = t.Add(10 * time.Minute)
+	if p.expires.IsZero() {
+		p.expires = t.Add(10 * time.Minute)
+	}
 	c.pending[state] = p
+}
+
+// drop forgets a login that failed for good, so its status reads "expired".
+func (c *signInFlow) drop(state string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.pending, state)
 }
 
 // get returns a live login without consuming it: a mistyped code must not
@@ -210,7 +222,7 @@ func (s *Server) completeSignIn(ctx context.Context, sp *signInProvider, code, s
 		return http.StatusBadRequest, sp.noState
 	}
 	p, ok := s.flow(sp).get(state)
-	if !ok {
+	if !ok || p.device {
 		return http.StatusBadRequest, "login expired — start over"
 	}
 	creds, err := sp.exchange(ctx, code, p.verifier, state)
@@ -290,7 +302,7 @@ func (s *Server) handleSignInPage(sp *signInProvider) http.HandlerFunc {
 			return
 		}
 		p, ok := s.flow(sp).get(state)
-		if !ok || s.AuthStore == nil {
+		if !ok || p.device || s.AuthStore == nil {
 			w.WriteHeader(http.StatusNotFound)
 			view.Gone = true
 			_ = signInPage.Execute(w, view)
@@ -347,3 +359,48 @@ textarea{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;border
 {{end}}
 </main></body></html>
 `))
+
+// handleChatGPTDevice starts a device-code login for a client that can show a
+// code but cannot open a browser (a TV): the answer is the code and where to
+// type it. The server polls the issuer in the background and stores the
+// credentials itself; the client only polls /v1/auth/chatgpt/status.
+func (s *Server) handleChatGPTDevice(w http.ResponseWriter, r *http.Request) {
+	if s.AuthStore == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "auth not configured"})
+		return
+	}
+	var req struct{ Profile string }
+	_ = json.NewDecoder(r.Body).Decode(&req) // an empty body is fine
+	code, err := auth.RequestChatGPTDeviceCode(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	state := base64.RawURLEncoding.EncodeToString(buf)
+	flow := s.flow(chatgptSignIn)
+	flow.put(state, pendingAuth{profile: req.Profile, device: true, expires: flow.now().Add(auth.ChatGPTDeviceLifetime)})
+	store := s.AuthStore(orDefault(req.Profile, s.DefaultProfile))
+	go func() {
+		// Outlives the request on purpose: the person is typing the code on another device.
+		creds, err := code.Wait(context.Background())
+		if err == nil {
+			err = store.Save(chatgptSignIn.slug, creds)
+		}
+		if err != nil {
+			flow.drop(state)
+			return
+		}
+		flow.finish(state)
+	}()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"state":      state,
+		"user_code":  code.UserCode,
+		"verify_url": code.VerifyURL,
+		"expires_in": int(auth.ChatGPTDeviceLifetime.Seconds()),
+	})
+}

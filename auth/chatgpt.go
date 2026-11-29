@@ -163,13 +163,20 @@ func ExchangeChatGPTCode(ctx context.Context, pasted, verifier, state string) (*
 		return nil, &CallbackError{"no code in what was pasted — copy the whole address from the address bar"}
 	}
 
+	return chatgptExchange(ctx, code, verifier, chatgptRedirectURI)
+}
+
+// chatgptExchange trades an authorization code for credentials. redirect must
+// be the one the code was issued for: the localhost callback for the browser
+// flow, the issuer's own device callback for the device-code flow.
+func chatgptExchange(ctx context.Context, code, verifier, redirect string) (*Credentials, error) {
 	// Form-encoded, and no state in the body: codex-rs/login/src/oauth/client.rs
 	// (exchange_code) with TokenEncoding::Form from login/src/server.rs.
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("client_id", chatgptClientID)
 	form.Set("code", code)
-	form.Set("redirect_uri", chatgptRedirectURI)
+	form.Set("redirect_uri", redirect)
 	form.Set("code_verifier", verifier)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatgptTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {

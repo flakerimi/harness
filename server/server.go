@@ -306,6 +306,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/push/register", s.guard(s.handlePushRegister))
 	mux.Handle("GET /v1/connectors", s.guard(s.handleConnectors))
 	mux.Handle("POST /v1/connectors/google/connect", s.guard(s.handleGoogleConnectStart))
+	mux.Handle("POST /v1/auth/chatgpt/device", s.guard(s.handleChatGPTDevice))
 	for _, sp := range []*signInProvider{claudeSignIn, chatgptSignIn} {
 		mux.Handle("POST /v1/auth/"+sp.slug+"/start", s.guard(s.handleAuthStart(sp)))
 		mux.Handle("POST /v1/auth/"+sp.slug+"/complete", s.guard(s.handleAuthComplete(sp)))
