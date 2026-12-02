@@ -26,6 +26,27 @@ type Session struct {
 	Model    string             `json:"model,omitempty"`
 	Title    string             `json:"title,omitempty"` // generated once after the first exchange
 	History  []provider.Message `json:"history"`
+
+	// The compacted head of History: Summary stands in for the first
+	// SummaryCovered messages when the prompt is assembled, and SummaryAnchor
+	// ties it to the message it ends on. History itself is never shortened.
+	// Kept here so a long conversation is summarized once and then extended,
+	// not re-summarized from the top on every request.
+	Summary        string `json:"summary,omitempty"`
+	SummaryCovered int    `json:"summary_covered,omitempty"`
+	SummaryAnchor  uint64 `json:"summary_anchor,omitempty"`
+
+	// Active is when the conversation last took a turn. A surface that expires
+	// idle context compares against it; the zero value (a session saved before
+	// the field existed) reads as long idle.
+	Active time.Time `json:"active,omitzero"`
+}
+
+// Idle reports whether the conversation has sat untouched for longer than
+// after — the cue for a surface to start the next request fresh. A zero after
+// disables expiry; a conversation with no history has nothing to expire.
+func (s *Session) Idle(after time.Duration) bool {
+	return after > 0 && len(s.History) > 0 && time.Since(s.Active) > after
 }
 
 // Turns reports how many user messages the conversation holds — a cheap proxy

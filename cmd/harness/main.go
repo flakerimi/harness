@@ -14,12 +14,26 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/flakerimi/harness/app"
 	"github.com/flakerimi/harness/config"
 	"github.com/flakerimi/harness/provider"
 	"github.com/flakerimi/harness/tool"
 )
+
+// defaultCompact is the -compact default on every surface: the estimated-token
+// size at which older turns are folded into the running brief.
+const defaultCompact = 120000
+
+// defaultFresh is the -fresh default on the always-on surfaces (API, daemon,
+// Telegram). An assistant's conversation is mostly a run of unrelated requests:
+// after this long idle the next message starts fresh — the earlier turns are
+// folded into the brief instead of being replayed — so "what's my day" never
+// carries the transcript of everything asked before it.
+const defaultFresh = 5 * time.Minute
+
+const freshUsage = "start a conversation's next message fresh after it has been idle this long, carrying a brief of earlier turns instead of replaying them (0 disables)"
 
 func main() {
 	// Load .env (./.env, then <user-config>/harness/.env) before anything reads

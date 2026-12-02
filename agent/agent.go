@@ -39,9 +39,10 @@ type Options struct {
 	Permission PermissionGate  // optional gate run before each tool call
 
 	// Compaction: when CompactTokens > 0 and the assembled history's estimated
-	// size exceeds it, the oldest complete turns are summarized by a fast-tier
-	// call into one synthetic exchange so long chats stay within the context
-	// window. The persisted history is untouched — only the prompt is compacted.
+	// size exceeds it, the oldest complete turns are folded by fast-tier calls
+	// into a running brief sent in their place, so long chats stay within the
+	// context window. The persisted history is untouched — only the prompt is
+	// compacted. The brief is carried across requests via SeedCompaction.
 	CompactTokens int
 	KeepTurns     int // recent user-turns kept verbatim when compacting; default 4
 
@@ -79,11 +80,11 @@ type Agent struct {
 	tools *tool.Registry
 	opts  Options
 
-	// compaction summary cache: the summary text and the number of leading
-	// history messages it covers, so a long chat re-summarizes only when the
-	// summarized prefix actually grows.
-	sumText  string
-	sumCount int
+	// comp is the summarized head of the conversation (see Compaction); shrink
+	// counts budget halvings forced by a provider's context-overflow answer.
+	comp   Compaction
+	shrink int
+	expire bool // set by ExpireContext; see assemble
 }
 
 // New constructs an Agent.
@@ -402,7 +403,7 @@ func (a *Agent) stream(ctx context.Context, msgs []provider.Message, model strin
 		return ta
 	}
 
-	err := a.prov.Stream(ctx, req, func(ev provider.Event) {
+	emit := func(ev provider.Event) {
 		switch ev.Type {
 		case provider.EventTextDelta:
 			textBuf.WriteString(ev.TextDelta)
@@ -418,7 +419,17 @@ func (a *Agent) stream(ctx context.Context, msgs []provider.Message, model strin
 		case provider.EventStop:
 			stop = ev.StopReason
 		}
-	})
+	}
+	err := a.prov.Stream(ctx, req, emit)
+	// The token estimate is coarse, and the window belongs to whichever model
+	// routing picked. When the provider says the prompt did not fit, nothing
+	// has streamed yet: halve the budget, compact harder and ask again, rather
+	// than leave the conversation unable to take another message.
+	for err != nil && provider.IsContextOverflow(err) && a.opts.CompactTokens > 0 && a.shrink < maxShrink {
+		a.shrink++
+		req.Messages = a.assemble(ctx, msgs)
+		err = a.prov.Stream(ctx, req, emit)
+	}
 	if err != nil {
 		return provider.Message{}, "", err
 	}

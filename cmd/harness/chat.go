@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
+	"github.com/flakerimi/harness/agent"
 	"github.com/flakerimi/harness/app"
 	"github.com/flakerimi/harness/config"
 	"github.com/flakerimi/harness/profile"
@@ -32,7 +34,7 @@ func runChat(args []string) {
 	bash := fs.Bool("bash", false, "enable the bash tool (runs shell commands — trusted skills only)")
 	sessionID := fs.String("session", "default", "conversation id (scoped to the profile)")
 	reset := fs.Bool("new", false, "start this session fresh, discarding prior history")
-	compact := fs.Int("compact", 120000, "summarize older turns once the chat's estimated tokens exceed this (0 disables)")
+	compact := fs.Int("compact", defaultCompact, "summarize older turns once the chat's estimated tokens exceed this (0 disables)")
 	yes := fs.Bool("yes", false, "auto-approve mutating tool calls (write_file, edit_file, bash) instead of asking")
 	_ = fs.Parse(args)
 
@@ -112,9 +114,13 @@ func runChat(args []string) {
 		}
 
 		fmt.Print("\nasst › ")
+		ag.SeedCompaction(agent.Compaction{Summary: sess.Summary, Covered: sess.SummaryCovered, Anchor: sess.SummaryAnchor})
 		history, rerr := ag.Continue(ctx, sess.History, line, h)
 		fmt.Println()
 		sess.History = history // keep partial history even on error
+		comp := ag.Compaction()
+		sess.Summary, sess.SummaryCovered, sess.SummaryAnchor = comp.Summary, comp.Covered, comp.Anchor
+		sess.Active = time.Now()
 		if serr := store.Save(sess); serr != nil {
 			fmt.Fprintln(os.Stderr, "warning: save:", serr)
 		}

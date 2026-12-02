@@ -41,15 +41,16 @@ func runServe(args []string) {
 	maxTokens := fs.Int("max-tokens", 4096, "max output tokens")
 	root := fs.String("root", "", "filesystem root for tools (default: the profile's workspace)")
 	bash := fs.Bool("bash", false, "enable the bash tool (runs shell commands — trusted skills only)")
-	compact := fs.Int("compact", 120000, "summarize older turns once estimated tokens exceed this (0 disables)")
+	compact := fs.Int("compact", defaultCompact, "summarize older turns once estimated tokens exceed this (0 disables)")
 	token := fs.String("token", "", "require this bearer token on /v1 (or $HARNESS_API_TOKEN; auto-generated if empty)")
 	open := fs.Bool("open", false, "serve with NO auth (localhost dev only)")
+	fresh := fs.Duration("fresh", defaultFresh, freshUsage)
 	_ = fs.Parse(args)
 
 	tok := resolveAPIToken(*token, *open)
 	srv := buildAPIServer(apiOptions{
 		Provider: *providerSlug, Model: *model, MaxTokens: *maxTokens,
-		Root: *root, Bash: *bash, Compact: *compact, Token: tok,
+		Root: *root, Bash: *bash, Compact: *compact, Fresh: *fresh, Token: tok,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -75,6 +76,7 @@ type apiOptions struct {
 	Root      string
 	Bash      bool
 	Compact   int
+	Fresh     time.Duration
 	Token     string
 }
 
@@ -83,6 +85,7 @@ func buildAPIServer(o apiOptions) *server.Server {
 	srv := &server.Server{
 		DefaultProfile: activeProfile(),
 		Token:          o.Token,
+		FreshAfter:     o.Fresh,
 		Tasks:          task.NewStore(profile.TasksDir()),
 		Factory: func(ctx context.Context, profileName, provSlug, modelID string) (*agent.Agent, error) {
 			if provSlug == "" {

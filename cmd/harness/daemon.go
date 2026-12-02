@@ -23,7 +23,8 @@ func runDaemon(args []string) {
 	maxTokens := fs.Int("max-tokens", 4096, "max output tokens")
 	root := fs.String("root", "", "filesystem root for tools (default: the profile's workspace)")
 	bash := fs.Bool("bash", false, "enable the bash tool (trusted use only)")
-	compact := fs.Int("compact", 120000, "compaction token budget (0 disables)")
+	compact := fs.Int("compact", defaultCompact, "compaction token budget (0 disables)")
+	fresh := fs.Duration("fresh", defaultFresh, freshUsage)
 	token := fs.String("token", "", "API bearer token (or $HARNESS_API_TOKEN; auto-generated)")
 	open := fs.Bool("open", false, "API with NO auth (localhost only)")
 	schedInterval := fs.Duration("schedule-interval", time.Minute, "how often the scheduler checks for due tasks")
@@ -62,7 +63,7 @@ func runDaemon(args []string) {
 	tok := resolveAPIToken(*token, *open)
 	srv := buildAPIServer(apiOptions{
 		Provider: *providerSlug, Model: *model, MaxTokens: *maxTokens,
-		Root: *root, Bash: *bash, Compact: *compact, Token: tok,
+		Root: *root, Bash: *bash, Compact: *compact, Fresh: *fresh, Token: tok,
 	})
 	srv.GoogleOAuth = google
 	srv.OnConnected = notifyConnected
@@ -96,7 +97,7 @@ func runDaemon(args []string) {
 	if *telegramOn {
 		run("telegram", func() {
 			if err := runTelegramBot(ctx, telegramOptions{
-				Provider: *providerSlug, Profile: *tgProfile, Allow: *tgAllow, Compact: *compact,
+				Provider: *providerSlug, Profile: *tgProfile, Allow: *tgAllow, Compact: *compact, Fresh: *fresh,
 				Google: google,
 			}); err != nil && err != context.Canceled {
 				fmt.Fprintln(os.Stderr, "daemon: telegram:", err)
