@@ -144,9 +144,18 @@ harness chat -new                             # start fresh
 ```
 
 The conversation survives across invocations. Long chats are compacted: once the
-history exceeds the `-compact` token budget, the oldest turns are summarized by a
-fast-tier call into one synthetic exchange, keeping the prompt in-window while
-the on-disk session keeps full fidelity.
+history exceeds the `-compact` token budget, the oldest turns are folded by
+fast-tier calls into a running brief that is sent in their place. The brief is
+saved with the session, so a long conversation is summarized once and then
+extended, and the on-disk session keeps full fidelity. If a provider still
+answers that the prompt is too long, the turn is retried with a smaller budget
+instead of failing.
+
+On the always-on surfaces (`serve`, `daemon`, `channel telegram`) a conversation
+that has been idle for `-fresh` (default 5m) starts its next message fresh: the
+earlier turns reach the model as the brief, not as a transcript. An assistant's
+chat is mostly a run of unrelated requests, and "what's my day" should not carry
+everything asked before it. `-fresh 0` turns this off.
 
 ### Schedule — proactive runs
 

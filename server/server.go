@@ -53,6 +53,11 @@ type Server struct {
 	DefaultProfile string
 	Token          string // when set, every /v1 request must present it (Bearer header or ?token=)
 
+	// FreshAfter, when positive, is how long a conversation may sit idle before
+	// its next message starts fresh: earlier turns are folded into the brief
+	// rather than replayed. The stored conversation is never shortened.
+	FreshAfter time.Duration
+
 	// Public, when set, serves that directory's files at the server root —
 	// UNAUTHENTICATED. It's how the assistant publishes: write_file to the
 	// workspace's pub/ dir → the page is live at /<path>. Point it at a
@@ -527,8 +532,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jh.send("ready", map[string]string{"profile": prof, "session": sess.ID, "provider": sess.Provider, "model": sess.Model})
+		ag.SeedCompaction(agent.Compaction{Summary: sess.Summary, Covered: sess.SummaryCovered, Anchor: sess.SummaryAnchor})
+		if sess.Idle(s.FreshAfter) {
+			ag.ExpireContext()
+		}
 		history, runErr := ag.ContinueWith(ctx, sess.History, content, h)
 		sess.History = history
+		comp := ag.Compaction()
+		sess.Summary, sess.SummaryCovered, sess.SummaryAnchor = comp.Summary, comp.Covered, comp.Anchor
+		sess.Active = time.Now()
 		if runErr == nil {
 			s.titleSession(ctx, prof, sess) // never title a failed exchange
 		}

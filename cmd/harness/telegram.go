@@ -48,6 +48,7 @@ type telegramOptions struct {
 	Profile  string // default identity; empty falls back to config
 	Allow    string // comma-separated allowed chat ids; empty falls back to env
 	Compact  int
+	Fresh    time.Duration      // idle time after which a chat's next message starts fresh; 0 = never
 	Google   *auth.GoogleRemote // remote Google connect (/integration google); nil = not configured
 }
 
@@ -57,7 +58,8 @@ func runTelegram(args []string) {
 	token := fs.String("token", "", "Telegram bot token (or $TELEGRAM_BOT_TOKEN)")
 	providerSlug := fs.String("provider", "mock", "model provider slug")
 	profileFlag := fs.String("profile", "", "default identity profile (default from config)")
-	compact := fs.Int("compact", 120000, "summarize older turns once estimated tokens exceed this (0 disables)")
+	compact := fs.Int("compact", defaultCompact, "summarize older turns once estimated tokens exceed this (0 disables)")
+	fresh := fs.Duration("fresh", defaultFresh, freshUsage)
 	allow := fs.String("allow", "", "comma-separated Telegram chat ids allowed to use the bot (or $HARNESS_TELEGRAM_ALLOW); empty = open to anyone")
 	_ = fs.Parse(args)
 
@@ -65,7 +67,7 @@ func runTelegram(args []string) {
 	defer stop()
 
 	err := runTelegramBot(ctx, telegramOptions{
-		Token: *token, Provider: *providerSlug, Profile: *profileFlag, Allow: *allow, Compact: *compact,
+		Token: *token, Provider: *providerSlug, Profile: *profileFlag, Allow: *allow, Compact: *compact, Fresh: *fresh,
 	})
 	if err != nil && err != context.Canceled {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -219,7 +221,14 @@ func runTelegramBot(ctx context.Context, o telegramOptions) error {
 		// models take several seconds, and Telegram clears the action after ~5s.
 		stopTyping := pulseTyping(ctx, bot, chatID)
 		bh := &agent.Collector{}
+		seed := agent.Compaction{Summary: sess.Summary, Covered: sess.SummaryCovered, Anchor: sess.SummaryAnchor}
+		ag.SeedCompaction(seed)
+		idle := sess.Idle(o.Fresh)
+		if idle {
+			ag.ExpireContext()
+		}
 		history, rerr := ag.ContinueWith(ctx, sess.History, content, bh)
+		comp := ag.Compaction()
 		stopTyping()
 
 		// Provider failover: a transport-level failure retries once on the
@@ -235,12 +244,19 @@ func runTelegramBot(ctx context.Context, o telegramOptions) error {
 			}); berr == nil {
 				stopTyping = pulseTyping(ctx, bot, chatID)
 				bh = &agent.Collector{}
+				ag2.SeedCompaction(seed)
+				if idle {
+					ag2.ExpireContext()
+				}
 				history, rerr = ag2.ContinueWith(ctx, sess.History, content, bh)
+				comp = ag2.Compaction()
 				stopTyping()
 			}
 		}
 
 		sess.History = history
+		sess.Summary, sess.SummaryCovered, sess.SummaryAnchor = comp.Summary, comp.Covered, comp.Anchor
+		sess.Active = time.Now()
 		if serr := store.Save(sess); serr != nil {
 			fmt.Fprintln(os.Stderr, "warning: save:", serr)
 		}
@@ -433,6 +449,7 @@ func telegramCommand(store *session.Store, sess *session.Session, text, defProvi
 
 	case "reset":
 		sess.History = nil
+		sess.Summary, sess.SummaryCovered, sess.SummaryAnchor = "", 0, 0
 		if err := store.Save(sess); err != nil {
 			return "couldn't reset: " + err.Error(), true
 		}

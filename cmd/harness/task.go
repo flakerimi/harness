@@ -86,7 +86,7 @@ func runTask(args []string) {
 	case "drain":
 		fs := flag.NewFlagSet("task drain", flag.ExitOnError)
 		providerFlag := fs.String("provider", "claude", "default model provider for jobs that didn't pin one")
-		compact := fs.Int("compact", 120000, "compaction token budget (0 disables)")
+		compact := fs.Int("compact", defaultCompact, "compaction token budget (0 disables)")
 		_ = fs.Parse(args)
 		ctx := context.Background()
 		n := 0
